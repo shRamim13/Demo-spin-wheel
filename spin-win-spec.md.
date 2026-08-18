@@ -1,0 +1,115 @@
+# Spin & Win Gamification Service — Backend Spec v1
+Target: Walton Plaza e-commerce. Standalone microservice. MVP backend.
+
+## Tech Stack
+- Node.js + @hapi/hapi
+- MongoDB + Mongoose
+- GraphQL via `graphql` package (manual POST /graphql route)
+- Local MongoDB for dev
+
+## BUSINESS RULES (implement EXACTLY)
+### Entry & Spins
+- R1 Guest: 10 spins/day per device, LITE odds (20/30/50 pts common, 100 pts rare, NO gifts).
+- R2 Registered (OTP): 5 spins/day per phone, BETTER odds (gifts, % coupons, free delivery).
+- R3 Device total spins cap: 40/day (covers family + incognito).
+- R4 Guest win = PROVISIONAL, auto-expires 24h (TTL), stock NOT locked until claim.
+- R5 Claim requires OTP; auto-creates account; store marketingOptIn.
+### Registered Cycle
+- R6 States: OPEN → HOLDING → LOCKED → OPEN.
+  - OPEN: spin + claim allowed.
+  - HOLDING: has 1 active claimed reward; spins allowed; new wins = QUEUED (max 1); cannot claim.
+  - LOCKED: after redeem + payment completed; NO spins.
+  - Unlock on DELIVERED or PICKED_UP → OPEN; queued win becomes claimable.
+  - Active reward expires unused → OPEN.
+- R7 One active claimed reward per phone.
+### Rewards
+- R8 Types: POINTS | FIXED_DISCOUNT | PERCENT_DISCOUNT | FREE_DELIVERY | GIFT | NO_PRIZE.
+- R9 1 Point = 3 Taka; points reduce cart to 0 max, NEVER negative; no cash refund.
+- R10 PERCENT_DISCOUNT: applies ONLY to allowedCategories items; enforce maxDiscountCap.
+- R11 Codes one-time; REDEEMED terminal; never restored on refund/return.
+- R12 Validity 7/15/30/60 days starts at CLAIM time.
+- R13 GIFT = physical SKU stock (reserve at claim, free line item at redeem). Others = budget caps only.
+### Anti-Fraud
+- R14 Guests limited by deviceHash+IP; registered by phone cycle rules (NO device hard block).
+- R15 claimsPerDevicePerDay soft cap 5 → above = review flag.
+- R16 Store addressHash/paymentRef at redeem for dedup (phase-2).
+- R17 IP rate limit ~30 req/h; idempotency key per spin.
+### Admin
+- R18 Prize config: two odds profiles (guest/registered), stock total+daily, validity, categories, caps.
+- R19 Daily budget cap (Taka) + daily points cap; auto-pause when hit.
+- R20 Kill switch; stats; CS manual unlock/re-issue with AuditLog.
+
+## MODELS (Mongoose)
+### Campaign
+name, status(ACTIVE|PAUSED|ENDED), startDate, endDate,
+limits{guestSpinsPerDay:10,userSpinsPerDay:5,deviceTotalSpinsPerDay:40,claimsPerDevicePerDay:5},
+provisionalTtlHours:24, budget{dailyCapTaka,usedTakaToday,resetAt}, killSwitch:Boolean
+### Prize
+campaignId→Campaign, name, type(R8), value, maxDiscountCap, allowedCategories[],
+minOrderValue, odds{guest,registered}, stock{total,remaining,dailyCap,usedToday,resetAt},
+validityDays, active
+### Player
+phone(normalized,unique-sparse), email, verifiedAt, marketingOptIn, optOutAt,
+externalUserId, deviceHashes[], cycle{state(OPEN|HOLDING|LOCKED), activeRewardId→Reward, queuedRewardId→Reward}, quota{spinsUsed,resetAt}
+### DeviceProfile
+deviceHash(unique), ips[], linkedPhones[], counters{guestSpinsToday,totalSpinsToday,claimsToday,resetAt}, riskFlags[], lastSeenAt
+### SpinAttempt
+campaignId, playerId?, deviceProfileId, identityAtSpin(GUEST|REGISTERED), prizeId?, result(WIN|NO_PRIZE), rewardId?, createdAt
+### Reward
+campaignId, prizeId, playerId?, deviceProfileId, claimToken(unique),
+status(PROVISIONAL|QUEUED|CLAIMED|REDEEMED|EXPIRED|REVOKED),
+snapshot{type,value,points,code(unique-sparse),maxDiscountCap,allowedCategories,validityDays},
+expiresAt(TTL only while PROVISIONAL), claimedAt, validityExpiresAt, redeemedAt, orderId,
+delivery{deliveredAt,pickedUpAt,returnedAt,refundedAt}, redeemMeta{addressHash,paymentRef}
+### AuditLog
+adminId, action, entity, before, after, at
+
+## RELATIONS
+Campaign 1–N Prize | Campaign 1–N SpinAttempt/Reward
+Player 1–N Reward (active via cycle.activeRewardId, queued via cycle.queuedRewardId)
+DeviceProfile 1–N SpinAttempt/PROVISIONAL Reward
+Reward N–1 Prize (snapshot copied) | Reward 1–1 external Order(orderId)
+
+## INDEXES / CONSTRAINTS
+- Reward TTL on expiresAt (PROVISIONAL only)
+- Partial unique: Reward.deviceProfileId where status=PROVISIONAL (1 pending/device)
+- Player.cycle.state app-enforced + only 1 CLAIMED per player
+- Prize stock atomic: findOneAndUpdate({_id,'stock.remaining':{$gt:0}},{$inc:{'stock.remaining':-1}})
+- SpinAttempt indexes: deviceProfileId+createdAt, playerId+createdAt
+- Reward.snapshot.code unique-sparse
+
+## GRAPHQL SDL
+type Query { activeCampaign: Campaign, myRewards(playerId: ID!): [Reward], adminStats: Stats, adminPrizes(campaignId: ID!): [Prize] }
+type Mutation {
+  spinWheel(deviceHash: String!, fingerprint: String, playerId: ID): SpinResult
+  sendOtp(phone: String!): Boolean
+  claimReward(claimToken: String!, phone: String!, otp: String!, optIn: Boolean): ClaimResult
+  validateReward(rewardId: ID!, cartItems: [CartItemInput!]!): ValidateResult
+  redeemReward(rewardId: ID!, orderId: String!, addressHash: String): Reward
+  markOrderDelivered(orderId: String!, mode: String!): Boolean
+  csManualUnlock(playerId: ID!, reason: String!): Boolean
+  adminUpsertPrize(input: PrizeInput!): Prize
+  adminSetCampaign(input: CampaignInput!): Campaign
+  adminPause(kill: Boolean!): Campaign
+}
+input CartItemInput { categoryId: String!, price: Float!, quantity: Int! }
+
+## SERVICE LOGIC
+- spinService: killSwitch? → quota (guest device / registered player) → device total cap → weighted random by identity odds → create PROVISIONAL (guest) or QUEUED if player HOLDING, else PROVISIONAL-for-immediate-claim (registered OPEN) → log SpinAttempt. NO stock change at spin.
+- claimService: verify OTP → find/create Player → check cycle OPEN → atomic prize stock decrement + daily cap + budget check → status CLAIMED, validityExpiresAt=now+validityDays → player.cycle=HOLDING.
+- redeemService: validateReward (ownership, expiry, category isolation, caps, points floor 0) → redeemReward: status REDEEMED + orderId + player.cycle=LOCKED.
+- cycleService: markOrderDelivered sets delivery field → player.cycle=OPEN → promote queuedRewardId to claimable.
+- adminService: CRUD, pause, stats, manual unlock (AuditLog).
+- jobs: daily counters reset; PROVISIONAL TTL handled by Mongo.
+
+## FOLDER STRUCTURE
+src/server.js | src/config/index.js | src/graphql/typeDefs.js | src/graphql/resolvers.js |
+src/models/*.js (7) | src/services/{spin,claim,redeem,cycle,admin,otp}Service.js |
+src/utils/{weightedRandom,device,rateLimit,validators}.js | src/jobs/dailyReset.js | src/seed/seed.js
+
+## RUN
+MONGO_URI=mongodb://127.0.0.1:27017/walton_spin | PORT=4000
+npm i @hapi/hapi mongoose graphql | node src/server.js | test via POST /graphql
+
+## BUILD ORDER FOR AI
+1 models → 2 typeDefs → 3 utils → 4 services → 5 resolvers → 6 server.js → 7 seed → 8 test script

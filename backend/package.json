@@ -1,0 +1,27 @@
+{
+  "name": "walton-spin-backend",
+  "version": "1.0.0",
+  "description": "Spin & Win gamification backend (TypeScript)",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "start": "tsx src/server.ts",
+    "seed": "tsx src/seed/seed.ts",
+    "reset": "tsx src/jobs/dailyReset.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc"
+  },
+  "license": "ISC",
+  "dependencies": {
+    "@hapi/hapi": "^21.4.10",
+    "dotenv": "^17.4.2",
+    "graphql": "^17.0.2",
+    "mongoose": "^9.9.2"
+  },
+  "devDependencies": {
+    "@types/dotenv": "^6.1.1",
+    "@types/hapi__hapi": "^20.0.13",
+    "@types/node": "^26.2.0",
+    "tsx": "^4.23.12",
+    "typescript": "^7.0.2"
+  }
+}
