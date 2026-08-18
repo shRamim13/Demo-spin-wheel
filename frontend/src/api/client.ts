@@ -24,9 +24,16 @@ export const spinQ = `
     spinWheel(deviceHash: $deviceHash, fingerprint: $fingerprint, playerId: $playerId) {
       success message identityAtSpin spinsRemainingToday prizeName
       reward {
-        id claimToken status campaignId expiresAt validityExpiresAt
+        id claimToken status swapOffer campaignId expiresAt validityExpiresAt
         snapshot { type value points code maxDiscountCap allowedCategories validityDays }
       }
+    }
+  }`;
+
+export const declineSwapQ = `
+  mutation decline($claimToken: String!, $playerId: ID!) {
+    declineSwap(claimToken: $claimToken, playerId: $playerId) {
+      id status swapOffer
     }
   }`;
 
@@ -44,8 +51,8 @@ export const loginQ = `
   }`;
 
 export const claimQ = `
-  mutation claim($claimToken: String!, $phone: String!, $otp: String!, $optIn: Boolean) {
-    claimReward(claimToken: $claimToken, phone: $phone, otp: $otp, optIn: $optIn) {
+  mutation claim($claimToken: String!, $phone: String, $otp: String, $playerId: ID, $optIn: Boolean) {
+    claimReward(claimToken: $claimToken, phone: $phone, otp: $otp, playerId: $playerId, optIn: $optIn) {
       success message
       reward { id status claimToken campaignId claimedAt validityExpiresAt snapshot { type value points code } }
       player { id phone cycle { state } quota { spinsUsed } }
@@ -61,9 +68,10 @@ export const validateQ = `
   }`;
 
 export const redeemQ = `
-  mutation redeem($rewardId: ID!, $orderId: String!, $addressHash: String) {
-    redeemReward(rewardId: $rewardId, orderId: $orderId, addressHash: $addressHash) {
+  mutation redeem($rewardId: ID!, $orderId: String!, $addressHash: String, $paymentMethod: String) {
+    redeemReward(rewardId: $rewardId, orderId: $orderId, addressHash: $addressHash, paymentMethod: $paymentMethod) {
       id status orderId redeemedAt
+      redeemMeta { paymentMethod }
     }
   }`;
 
@@ -72,12 +80,22 @@ export const deliverQ = `
     markOrderDelivered(orderId: $orderId, mode: $mode)
   }`;
 
+export const meQ = `
+  query me($playerId: ID!) {
+    me(playerId: $playerId) {
+      id phone verifiedAt marketingOptIn
+      cycle { state activeRewardId }
+      quota { spinsUsed }
+    }
+  }`;
+
 export const adminRewardsQ = `
   query rewards($campaignId: ID!, $status: String) {
     adminRewards(campaignId: $campaignId, status: $status) {
       id status orderId claimedAt redeemedAt expiresAt
       snapshot { type value points code validityDays }
       delivery { deliveredAt pickedUpAt }
+      redeemMeta { paymentMethod }
     }
   }`;
 

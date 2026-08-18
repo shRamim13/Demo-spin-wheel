@@ -43,7 +43,7 @@ const spinQ = `
   mutation spin($deviceHash: String!, $fingerprint: String, $playerId: ID) {
     spinWheel(deviceHash: $deviceHash, fingerprint: $fingerprint, playerId: $playerId) {
       success message spinsRemainingToday identityAtSpin prizeName
-      reward { id claimToken status campaignId deviceProfileId snapshot { type value points code } expiresAt }
+      reward { id claimToken status swapOffer campaignId deviceProfileId snapshot { type value points code } expiresAt }
     }
   }`;
 
@@ -104,35 +104,35 @@ async function main() {
     activeReward = claim.claimReward.reward;
   }
 
-  console.log('\n--- T4: HOLDING -> new win = QUEUED, claim blocked ---');
-  let queuedReward: any = null;
+  console.log('\n--- T4: HOLDING -> spin ok, win yields WAITING or SWAP OFFER (no override, no queue) ---');
   {
     const device = 'reg-t4';
-    let gotQueued = false;
-    for (let i = 1; i <= 5 && !gotQueued; i++) {
+    let waiting = false;
+    let offer: any = null;
+    for (let i = 1; i <= 6 && !waiting && !offer; i++) {
       const d = await spin(device, `t4-${i}-${Date.now()}`, playerA.id);
-      if (d.spinWheel.reward && d.spinWheel.reward.status === 'QUEUED') {
-        gotQueued = true;
-        queuedReward = d.spinWheel.reward;
-        check('win while HOLDING is QUEUED', true);
+      if (d.spinWheel.reward) {
+        if (d.spinWheel.reward.swapOffer) {
+          offer = d.spinWheel.reward;
+        } else {
+          check('no plain new reward while HOLDING', false, `got ${d.spinWheel.reward.status}`);
+          break;
+        }
       }
+      waiting = /already have an active reward/i.test(d.spinWheel.message);
     }
-    if (!gotQueued) check('win while HOLDING is QUEUED', false, 'no win in 5 spins');
-    let claimBlocked = false;
-    if (queuedReward) {
-      await gql('mutation { sendOtp(phone: "01711111111") { success } }').catch(() => {});
-      try {
-        await gql(
-          `mutation { claimReward(claimToken: "${queuedReward.claimToken}", phone: "01711111111", otp: "123456") { success message } }`
-        );
-      } catch (e: any) {
-        claimBlocked = /queued/i.test(e.message);
-      }
-      check('claim of QUEUED reward blocked', claimBlocked);
+    check('win while HOLDING -> waiting/options or swap offer (not queued)', waiting || !!offer);
+    const anyQueued = await Reward.countDocuments({ playerId: playerA.id, status: 'QUEUED' });
+    check('no QUEUED rewards created for player', anyQueued === 0, `queued=${anyQueued}`);
+    if (offer) {
+      const dec = await gql(`mutation { declineSwap(claimToken: "${offer.claimToken}", playerId: "${playerA.id}") { id status } }`);
+      check('declineSwap -> offer REVOKED', dec.declineSwap.status === 'REVOKED');
+      const still = await Reward.findById(activeReward.id);
+      check('declining keeps previous reward CLAIMED', !!still && still.status === 'CLAIMED', still?.status || 'missing');
     }
   }
 
-  console.log('\n--- T5: Redeem -> LOCKED -> no spins ---');
+  console.log('\n--- T5: Redeem via PayPay -> LOCKED -> no spins ---');
   {
     const device = 'reg-t5';
     const v = await gql(
@@ -141,9 +141,10 @@ async function main() {
     check('validateReward valid', v.validateReward.valid === true, v.validateReward.reason);
     const orderId = 'ORD-TEST-1';
     const r = await gql(
-      `mutation { redeemReward(rewardId: "${activeReward.id}", orderId: "${orderId}", addressHash: "h1") { status orderId } }`
+      `mutation { redeemReward(rewardId: "${activeReward.id}", orderId: "${orderId}", addressHash: "h1", paymentMethod: "PAYPAY") { status orderId redeemMeta { paymentMethod } } }`
     );
     check('redeem -> REDEEMED', r.redeemReward.status === 'REDEEMED');
+    check('payment method recorded as PAYPAY', r.redeemReward.redeemMeta.paymentMethod === 'PAYPAY', JSON.stringify(r.redeemReward.redeemMeta));
     let lockedSpin = false;
     try {
       await spin(device, 't5-locked', playerA.id);
@@ -153,15 +154,13 @@ async function main() {
     check('LOCKED player cannot spin', lockedSpin);
   }
 
-  console.log('\n--- T6: markOrderDelivered -> OPEN + queued claimable ---');
+  console.log('\n--- T6: markOrderDelivered -> OPEN + spin again ---');
   {
     const ok = await gql(`mutation { markOrderDelivered(orderId: "ORD-TEST-1", mode: "DELIVERED") }`);
     check('delivery unlocks', ok.markOrderDelivered === true);
-    await gql('mutation { sendOtp(phone: "01711111111") { success } }');
-    const claim = await gql(
-      `mutation { claimReward(claimToken: "${queuedReward.claimToken}", phone: "01711111111", otp: "123456") { success message reward { id status } player { cycle { state } } } }`
-    );
-    check('queued reward now claimable + CLAIMED', claim.claimReward.success === true && claim.claimReward.reward.status === 'CLAIMED', claim.claimReward.message);
+    await Player.updateOne({ _id: playerA.id }, { $set: { 'quota.spinsUsed': 0, 'quota.resetAt': new Date() } });
+    const d = await spin('reg-t6', 't6-1', playerA.id);
+    check('OPEN player spins again after delivery', d.spinWheel.success === true && d.spinWheel.identityAtSpin === 'REGISTERED');
   }
 
   console.log('\n--- T3: Registered 5 spins/day + better odds ---');
@@ -357,6 +356,135 @@ async function main() {
       guestBlocked = /guest daily spin limit/i.test(e.message);
     }
     check('guest 10/day enforced (11th blocked)', guestBlocked);
+  }
+
+  console.log('\n--- T13: Guest unclaimed win overridden by next win (try your luck) ---');
+  let overrideOldToken = '';
+  {
+    let w1: any = null;
+    let i = 0;
+    for (; i < 8 && !w1; i++) {
+      const d = await spin('guest-t13', 't13f');
+      if (d.spinWheel.reward) w1 = d.spinWheel.reward;
+    }
+    check('guest first win recorded', !!w1);
+    if (w1) {
+      overrideOldToken = w1.claimToken;
+      let w2: any = null;
+      for (; !w2 && i < 10; i++) {
+        const d = await spin('guest-t13', 't13f');
+        if (d.spinWheel.reward) w2 = d.spinWheel.reward;
+      }
+      check('second guest win replaces first', !!w2 && w2.claimToken !== overrideOldToken, w2 ? w2.claimToken : 'no second win');
+      const dbOld = await Reward.findOne({ claimToken: overrideOldToken });
+      check('previous win revoked', !!dbOld && dbOld.status === 'REVOKED', dbOld?.status || 'missing');
+    }
+  }
+
+  console.log('\n--- T14: Registered (OPEN, unclaimed win) also gets override ---');
+  {
+    const d0 = await gql(`mutation { sendOtp(phone: "01777777777") { success devOtp } }`);
+    const login = await gql(`mutation { phoneLogin(phone: "01777777777", otp: "${d0.sendOtp.devOtp}") { player { id } } }`);
+    const pid = login.phoneLogin.player.id;
+    let w1: any = null;
+    let i = 0;
+    for (; i < 4 && !w1; i++) {
+      const d = await spin('reg-t14', 't14f', pid);
+      if (d.spinWheel.reward) w1 = d.spinWheel.reward;
+    }
+    check('registered first unclaimed win recorded', !!w1);
+    if (w1) {
+      let w2: any = null;
+      for (; !w2 && i < 5; i++) {
+        const d = await spin('reg-t14', 't14f', pid);
+        if (d.spinWheel.reward) w2 = d.spinWheel.reward;
+      }
+      check('registered second win replaces unclaimed first', !!w2 && w2.claimToken !== w1.claimToken, w2 ? w2.claimToken : 'no second win');
+      const dbOld = await Reward.findOne({ claimToken: w1.claimToken });
+      check('previous registered win revoked', !!dbOld && dbOld.status === 'REVOKED', dbOld?.status || 'missing');
+    }
+  }
+
+  console.log('\n--- T15: registered (OPEN) claims a win instantly without OTP + ownership guard ---');
+  {
+    const dev = 'reg-t15';
+    let w: any = null;
+    await Player.updateOne({ _id: playerA.id }, { $set: { 'quota.spinsUsed': 0, 'quota.resetAt': new Date() } });
+    for (let i = 0; i < 6 && !w; i++) {
+      const d = await spin(dev, `t15-${i}-${Date.now()}`, playerA.id);
+      if (d.spinWheel.reward) w = d.spinWheel.reward;
+    }
+    check('registered win after delivery', !!w);
+    if (w) {
+      const thiefT = await gql(`mutation { sendOtp(phone: "01899999991") { success devOtp } }`);
+      const th = await gql(`mutation { phoneLogin(phone: "01899999991", otp: "${thiefT.sendOtp.devOtp}") { player { id } } }`);
+      const thId = th.phoneLogin.player.id;
+      let blocked = false;
+      try {
+        await gql(`mutation { claimReward(claimToken: "${w.claimToken}", playerId: "${thId}") { reward { id status } } }`);
+      } catch (e: any) {
+        blocked = /belongs to another account/i.test(e.message);
+      }
+      check('another player cannot claim your win via playerId', blocked);
+
+      const c = await gql(`mutation { claimReward(claimToken: "${w.claimToken}", playerId: "${playerA.id}") { success reward { id status } player { cycle { state } } } }`);
+      check('no-OTP claim via playerId works', c.claimReward.reward.status === 'CLAIMED' && c.claimReward.player.cycle.state === 'HOLDING');
+    } else {
+      console.log('  [skip] no registered win to claim');
+    }
+  }
+
+  console.log('\n--- T16: different-type win while HOLDING -> swap offer -> accept replaces (else waits) ---');
+  {
+    const phoneB = '01833333333';
+    const sB = await gql(`mutation { sendOtp(phone: "${phoneB}") { success devOtp } }`);
+    let gw: any = null;
+    for (let i = 0; i < 12 && !gw; i++) {
+      const d = await spin('swap-dev', `sw-${i}-${Date.now()}`);
+      if (d.spinWheel.reward) gw = d.spinWheel.reward;
+    }
+    check('guest win for player B', !!gw);
+    if (!gw) {
+      console.log('  [skip] no guest win');
+    } else {
+      const cB = await gql(`mutation { claimReward(claimToken: "${gw.claimToken}", phone: "${phoneB}", otp: "${sB.sendOtp.devOtp}") { player { id cycle { state } } reward { id snapshot { type } } } }`);
+      const pidB = cB.claimReward.player.id;
+      const oldId = cB.claimReward.reward.id;
+      await Player.updateOne({ _id: pidB }, { $set: { 'quota.spinsUsed': 0, 'quota.resetAt': new Date() } });
+
+      let sameTypeSeen = false;
+      let offer: any = null;
+      for (let i = 0; i < 8 && !(sameTypeSeen && offer); i++) {
+        await Player.updateOne({ _id: pidB }, { $set: { 'quota.spinsUsed': 0, 'quota.resetAt': new Date() } });
+        const d = await spin('swap-dev', `swb-${i}-${Date.now()}`, pidB);
+        if (d.spinWheel.reward) {
+          if (d.spinWheel.reward.swapOffer) offer = d.spinWheel.reward;
+          else if (d.spinWheel.reward.snapshot.type === cB.claimReward.reward.snapshot.type) sameTypeSeen = true;
+        } else if (/already have an active reward of this type/i.test(d.spinWheel.message)) {
+          sameTypeSeen = true;
+        }
+      }
+      if (!sameTypeSeen) console.log('  [note] same-type outcome not observed');
+      if (offer) {
+        let pendMsg = '';
+        let createdWhilePending: any = null;
+        for (let i = 0; i < 8 && !pendMsg; i++) {
+          await Player.updateOne({ _id: pidB }, { $set: { 'quota.spinsUsed': 0, 'quota.resetAt': new Date() } });
+          const p2 = await spin('swap-dev', `swb-p${i}-${Date.now()}`, pidB);
+          if (p2.spinWheel.reward) createdWhilePending = p2.spinWheel.reward;
+          if (/swap offer pending/i.test(p2.spinWheel.message)) pendMsg = p2.spinWheel.message;
+        }
+        check('spins blocked while swap offer pending', !!pendMsg && !createdWhilePending, pendMsg || 'no offer-pending spin seen');
+        const acc = await gql(`mutation { claimReward(claimToken: "${offer.claimToken}", playerId: "${pidB}") { success reward { id status } } }`);
+        check('accept swap -> new reward CLAIMED', acc.claimReward.reward.status === 'CLAIMED', acc.claimReward.reward.status);
+        const oldDoc = await Reward.findById(oldId);
+        check('accept swap -> previous reward REVOKED', !!oldDoc && oldDoc.status === 'REVOKED', oldDoc?.status || 'missing');
+        const pl = await Player.findById(pidB);
+        check('cycle points at swapped reward', !!pl && pl.cycle.activeRewardId?.equals(acc.claimReward.reward.id) === true);
+      } else {
+        console.log('  [skip] no different-type win observed');
+      }
+    }
   }
 
   console.log(`\n========== RESULT: ${pass} passed, ${fail} failed ==========`);

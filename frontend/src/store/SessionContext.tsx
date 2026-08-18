@@ -6,6 +6,7 @@ interface Session {
   playerId?: string;
   phone?: string;
   setPlayer: (playerId: string, phone: string) => void;
+  logout: () => void;
 }
 
 const SessionContext = createContext<Session | null>(null);
@@ -46,6 +47,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setPlayer: (id: string, p: string) => {
         setPlayerId(id);
         setPhone(p);
+      },
+      logout: () => {
+        setPlayerId(undefined);
+        setPhone(undefined);
       },
     }),
     [deviceHash, fingerprint, playerId, phone],

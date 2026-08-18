@@ -104,6 +104,7 @@ export interface RedeemInput {
   rewardId: string;
   orderId: string;
   addressHash?: string;
+  paymentMethod?: string;
 }
 
 export async function redeemReward(input: RedeemInput) {
@@ -112,6 +113,7 @@ export async function redeemReward(input: RedeemInput) {
   reward.redeemedAt = new Date();
   reward.orderId = input.orderId;
   reward.redeemMeta.addressHash = input.addressHash || null;
+  reward.redeemMeta.paymentMethod = input.paymentMethod || null;
   await reward.save();
 
   player.cycle.state = 'LOCKED';

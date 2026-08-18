@@ -20,17 +20,7 @@ export async function markOrderDelivered(input: DeliverInput): Promise<boolean> 
 
   player.cycle.state = 'OPEN';
   player.cycle.activeRewardId = null;
-
-  if (player.cycle.queuedRewardId) {
-    const queued = await Reward.findById(player.cycle.queuedRewardId);
-    if (queued && queued.status === 'QUEUED') {
-      const campaign = await Campaign.findById(queued.campaignId);
-      queued.status = 'PROVISIONAL';
-      queued.expiresAt = new Date(Date.now() + (campaign ? campaign.provisionalTtlHours : 24) * 3600 * 1000);
-      await queued.save();
-    }
-    player.cycle.queuedRewardId = null;
-  }
+  player.cycle.queuedRewardId = null;
   await player.save();
   return true;
 }

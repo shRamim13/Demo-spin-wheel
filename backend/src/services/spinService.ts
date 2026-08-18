@@ -9,9 +9,6 @@ import { pickWinner } from '../utils/weightedRandom';
 import { genClaimToken } from '../utils/validators';
 import { hashDevice, normalizeIp } from '../utils/device';
 
-const idempotency = new Map<string, { at: number; attemptId: unknown }>();
-const IDEM_WINDOW_MS = Number(process.env.IDEM_WINDOW_MS || 20000);
-
 function isStale(resetAt?: Date | null): boolean {
   const now = new Date();
   const d = resetAt ? new Date(resetAt) : new Date(0);
@@ -66,28 +63,6 @@ export async function spinWheel(input: SpinInput, ctx: SpinContext = {}) {
     }
   }
 
-  const idemKey = devHash + '|' + (fingerprint || 'none');
-  const prev = idempotency.get(idemKey);
-  if (IDEM_WINDOW_MS > 0 && prev && Date.now() - prev.at < IDEM_WINDOW_MS) {
-    const attempt = await SpinAttempt.findById(prev.attemptId);
-    if (attempt) {
-      const reward = attempt.rewardId ? await Reward.findById(attempt.rewardId) : null;
-      const remaining =
-        identity === 'GUEST'
-          ? Math.max(0, campaign.limits.guestSpinsPerDay - device.counters.guestSpinsToday - 1)
-          : Math.max(0, campaign.limits.userSpinsPerDay - player!.quota.spinsUsed - 1);
-      return {
-        success: true,
-        message: 'Duplicate spin ignored (idempotency)',
-        spinAttemptId: attempt._id,
-        identityAtSpin: attempt.identityAtSpin,
-        reward: reward && attempt.result === 'WIN' ? reward : null,
-        prizeName: reward ? reward.snapshot.type : null,
-        spinsRemainingToday: remaining
-      };
-    }
-  }
-
   const { guestSpinsPerDay, userSpinsPerDay, deviceTotalSpinsPerDay } = campaign.limits;
   if (device.counters.totalSpinsToday >= deviceTotalSpinsPerDay) {
     throw new Error('Device daily spin limit reached');
@@ -106,49 +81,54 @@ export async function spinWheel(input: SpinInput, ctx: SpinContext = {}) {
   let reward: HydratedDocument<RewardDoc> | null = null;
   let message = 'No prize this spin';
   if (prize) {
-    const hasPending = await Reward.exists({ deviceProfileId: device._id, status: 'PROVISIONAL' });
-    if (hasPending && !(identity === 'REGISTERED' && player!.cycle.state === 'HOLDING')) {
-      message = 'Claim your pending reward first — win forfeited';
-      prize = null;
+    if (identity === 'REGISTERED' && player!.cycle.state === 'HOLDING') {
+      const offer = await Reward.exists({ playerId: player!._id, status: 'PROVISIONAL', swapOffer: true });
+      if (offer) {
+        message = 'You have a swap offer pending — keep it or spin again';
+        prize = null;
+      } else {
+        const active = player!.cycle.activeRewardId ? await Reward.findById(player!.cycle.activeRewardId) : null;
+        if (active && active.snapshot.type === prize.type) {
+          message = 'You already have an active reward of this type — manage it or spin again';
+          prize = null;
+        }
+      }
+    } else {
+      const swapOfferPending = await Reward.exists({ deviceProfileId: device._id, status: 'PROVISIONAL', swapOffer: true });
+      if (swapOfferPending) {
+        message = 'Resolve the swap offer first — keep it or spin again';
+        prize = null;
+      } else {
+        const hasPending = await Reward.exists({ deviceProfileId: device._id, status: 'PROVISIONAL' });
+        if (hasPending) {
+          await Reward.updateMany({ deviceProfileId: device._id, status: 'PROVISIONAL' }, { $set: { status: 'REVOKED' } });
+          message = 'New win replaces your previous unclaimed reward';
+        }
+      }
     }
   }
   if (prize) {
-    let status: 'PROVISIONAL' | 'QUEUED' = 'PROVISIONAL';
-    let expiresAt: Date | null = new Date(Date.now() + campaign.provisionalTtlHours * 3600 * 1000);
-    if (identity === 'REGISTERED' && player!.cycle.state === 'HOLDING') {
-      if (player!.cycle.queuedRewardId) {
-        message = 'You already have a queued reward — win forfeited';
-      } else {
-        status = 'QUEUED';
-        expiresAt = null;
-      }
-    }
-    if (!(identity === 'REGISTERED' && player!.cycle.state === 'HOLDING' && player!.cycle.queuedRewardId)) {
-      reward = await Reward.create({
-        campaignId: campaign._id,
-        prizeId: prize._id,
-        playerId: identity === 'REGISTERED' ? player!._id : null,
-        deviceProfileId: device._id,
-        claimToken: genClaimToken(),
-        status,
-        snapshot: {
-          type: prize.type,
-          value: prize.value,
-          points: prize.type === 'POINTS' ? prize.value : 0,
-          code: null,
-          maxDiscountCap: prize.maxDiscountCap || 0,
-          allowedCategories: prize.allowedCategories || [],
-          minOrderValue: prize.minOrderValue || 0,
-          validityDays: prize.validityDays
-        },
-        expiresAt
-      });
-      if (status === 'QUEUED') {
-        player!.cycle.queuedRewardId = reward._id;
-        await player!.save();
-      }
-      message = prize.name;
-    }
+    reward = await Reward.create({
+      campaignId: campaign._id,
+      prizeId: prize._id,
+      playerId: identity === 'REGISTERED' ? player!._id : null,
+      deviceProfileId: device._id,
+      claimToken: genClaimToken(),
+      status: 'PROVISIONAL',
+      swapOffer: identity === 'REGISTERED' && player!.cycle.state === 'HOLDING',
+      snapshot: {
+        type: prize.type,
+        value: prize.value,
+        points: prize.type === 'POINTS' ? prize.value : 0,
+        code: null,
+        maxDiscountCap: prize.maxDiscountCap || 0,
+        allowedCategories: prize.allowedCategories || [],
+        minOrderValue: prize.minOrderValue || 0,
+        validityDays: prize.validityDays
+      },
+      expiresAt: new Date(Date.now() + campaign.provisionalTtlHours * 3600 * 1000)
+    });
+    message = prize.name;
   }
 
   if (identity === 'GUEST') device.counters.guestSpinsToday += 1;
@@ -169,7 +149,6 @@ export async function spinWheel(input: SpinInput, ctx: SpinContext = {}) {
     result: reward ? 'WIN' : 'NO_PRIZE',
     rewardId: reward ? reward._id : null
   });
-  idempotency.set(idemKey, { at: Date.now(), attemptId: attempt._id });
 
   const remaining =
     identity === 'GUEST'

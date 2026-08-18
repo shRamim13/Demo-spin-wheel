@@ -160,6 +160,7 @@ export const schema: GraphQLSchema = buildSchema(`
   type RewardMeta {
     addressHash: String
     paymentRef: String
+    paymentMethod: String
   }
 
   type Reward {
@@ -170,6 +171,7 @@ export const schema: GraphQLSchema = buildSchema(`
     deviceProfileId: ID!
     claimToken: String
     status: RewardStatus
+    swapOffer: Boolean
     snapshot: RewardSnapshot
     expiresAt: Date
     claimedAt: Date
@@ -311,6 +313,7 @@ export const schema: GraphQLSchema = buildSchema(`
 
   type Query {
     activeCampaign: Campaign
+    me(playerId: ID!): Player
     myRewards(playerId: ID!): [Reward]
     adminStats: Stats
     adminPrizes(campaignId: ID!): [Prize]
@@ -321,9 +324,10 @@ export const schema: GraphQLSchema = buildSchema(`
     spinWheel(deviceHash: String!, fingerprint: String, playerId: ID): SpinResult
     sendOtp(phone: String!): OtpResult
     phoneLogin(phone: String!, otp: String!): AuthResult
-    claimReward(claimToken: String!, phone: String!, otp: String!, optIn: Boolean): ClaimResult
+    claimReward(claimToken: String!, phone: String, otp: String, playerId: ID, optIn: Boolean): ClaimResult
+    declineSwap(claimToken: String!, playerId: ID!): Reward
     validateReward(rewardId: ID!, cartItems: [CartItemInput!]!): ValidateResult
-    redeemReward(rewardId: ID!, orderId: String!, addressHash: String): Reward
+    redeemReward(rewardId: ID!, orderId: String!, addressHash: String, paymentMethod: String): Reward
     markOrderDelivered(orderId: String!, mode: String!): Boolean
     csManualUnlock(playerId: ID!, reason: String!): Boolean
     adminUpsertPrize(input: PrizeInput!): Prize

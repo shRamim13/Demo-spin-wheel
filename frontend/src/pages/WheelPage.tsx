@@ -1,20 +1,24 @@
-import { useCallback, useEffect, useState } from 'react';
-import { App, Button, Card, Col, Result, Row, Segmented, Tag, Typography } from 'antd';
-import { FireFilled, GiftFilled, LockFilled, CrownOutlined, UserOutlined, UserAddOutlined } from '@ant-design/icons';
-import { activeCampaignQ, adminPrizesQ, gql, spinQ } from '../api/client';
-import type { AuthResult, Campaign, Prize, SpinResult } from '../api/types';
+import { useEffect, useState } from 'react';
+import { App, Button, Card, Col, Result, Row, Tag, Typography } from 'antd';
+import {
+  FireFilled, GiftFilled, LockFilled, CrownOutlined, UserAddOutlined, LogoutOutlined,
+  RightOutlined, SwapOutlined, ReloadOutlined,
+} from '@ant-design/icons';
+import { useNavigate } from 'react-router-dom';
+import { activeCampaignQ, adminPrizesQ, declineSwapQ, gql, meQ, spinQ } from '../api/client';
+import type { Campaign, Prize, SpinResult } from '../api/types';
 import { useSession } from '../store/SessionContext';
 import Wheel from '../components/Wheel';
 import { useWheelSegments, prizeIcon } from '../components/wheel';
 import ClaimModal from '../components/ClaimModal';
 import LoginModal from '../components/LoginModal';
 
-type Identity = 'GUEST' | 'REGISTERED';
+type CycleState = 'OPEN' | 'HOLDING' | 'LOCKED';
 
 export default function WheelPage() {
-  const { deviceHash, fingerprint, playerId, setPlayer } = useSession();
+  const { deviceHash, fingerprint, playerId, phone, setPlayer, logout } = useSession();
   const { message } = App.useApp();
-  const [identity, setIdentity] = useState<Identity>(playerId ? 'REGISTERED' : 'GUEST');
+  const navigate = useNavigate();
   const [prizes, setPrizes] = useState<Prize[]>([]);
   const [campaign, setCampaign] = useState<Campaign | null>(null);
   const [spinning, setSpinning] = useState(false);
@@ -23,13 +27,11 @@ export default function WheelPage() {
   const [claimOpen, setClaimOpen] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);
   const [remaining, setRemaining] = useState(0);
+  const [cycle, setCycle] = useState<CycleState>('OPEN');
+  const [restoring, setRestoring] = useState(false);
 
+  const identity: 'GUEST' | 'REGISTERED' = playerId ? 'REGISTERED' : 'GUEST';
   const segments = useWheelSegments(prizes, identity);
-
-  const onLoggedIn = useCallback((auth: AuthResult) => {
-    setPlayer(auth.player.id, auth.player.phone);
-    setIdentity('REGISTERED');
-  }, [setPlayer]);
 
   useEffect(() => {
     (async () => {
@@ -46,8 +48,30 @@ export default function WheelPage() {
     })();
   }, [message]);
 
+  useEffect(() => {
+    if (!playerId) {
+      setCycle('OPEN');
+      setRestoring(false);
+      return;
+    }
+    setRestoring(true);
+    gql<{ me: { id: string; phone: string; cycle: { state: CycleState } } | null }>(meQ, { playerId })
+      .then((d) => {
+        if (!d.me) {
+          logout();
+          return;
+        }
+        setCycle(d.me.cycle.state);
+        setPlayer(d.me.id, d.me.phone || phone || '');
+      })
+      .catch(() => logout())
+      .finally(() => setRestoring(false));
+  }, [playerId, logout, setPlayer, phone]);
+
+  const locked = cycle === 'LOCKED';
+
   const spin = async () => {
-    if (spinning) return;
+    if (spinning || locked || restoring) return;
     if (!campaign) return;
     if (campaign.killSwitch) {
       message.warning('The wheel is currently stopped by admin 🛑');
@@ -83,8 +107,6 @@ export default function WheelPage() {
 
   const limitFor = identity === 'GUEST' ? campaign?.limits.guestSpinsPerDay : campaign?.limits.userSpinsPerDay;
 
-  const resetClaim = useCallback(() => setClaimOpen(false), []);
-
   return (
     <Row gutter={[28, 28]} align="middle">
       <Col xs={24} lg={13} style={{ textAlign: 'center' }}>
@@ -94,48 +116,41 @@ export default function WheelPage() {
         <Typography.Paragraph type="secondary" style={{ fontSize: 15, maxWidth: 460, margin: '0 auto 22px' }}>
           {identity === 'GUEST'
             ? 'Free spins as guest — win points instantly. Claim with your phone to unlock gifts, coupons & free delivery.'
-            : `Welcome back! Better odds: ${prizes.filter((p) => p.odds.registered > 0).length} prize types in your pool.`}
+            : `Welcome back! Playing as ${phone || 'registered user'} — better odds: ${prizes.filter((p) => p.odds.registered > 0).length} prize types in your pool.`}
         </Typography.Paragraph>
 
-        <Segmented
-          size="large"
-          value={identity}
-          onChange={(v) => setIdentity((v as Identity) || 'GUEST')}
-          options={[
-            {
-              label: <span><UserOutlined /> Guest · {prizes.filter((p) => p.odds.guest > 0).length} prizes</span>,
-              value: 'GUEST',
-            },
-            {
-              label: <span><CrownOutlined /> Registered{playerId ? ' ✓' : ''}</span>,
-              value: 'REGISTERED',
-              disabled: !playerId,
-            },
-          ]}
-          style={{ marginBottom: 28 }}
-        />
+        {identity === 'GUEST' ? (
+          <div style={{ marginBottom: 22 }}>
+            <Button type="primary" icon={<UserAddOutlined />} onClick={() => setLoginOpen(true)}>
+              Sign in — better odds for registered users
+            </Button>
+          </div>
+        ) : (
+          <div className="glass" style={{ display: 'inline-flex', alignItems: 'center', gap: 14, padding: '8px 16px', borderRadius: 999, marginBottom: 22 }}>
+            <CrownOutlined style={{ color: '#f5a623' }} />
+            <Typography.Text strong className="mono">{phone}</Typography.Text>
+            <Tag color={locked ? 'red' : cycle === 'HOLDING' ? 'blue' : 'green'}>
+              {locked ? '🔒 Locked until delivery' : cycle === 'HOLDING' ? '1 active reward' : 'Open'}
+            </Tag>
+            <Button size="small" icon={<LogoutOutlined />} onClick={() => { logout(); message.info('Signed out — back to guest'); }}>
+              Logout
+            </Button>
+          </div>
+        )}
 
-        {identity === 'REGISTERED' && !playerId && (
-          <Card className="glass" style={{ maxWidth: 460, margin: '0 auto 24px' }}>
+        {locked && (
+          <Card className="glass" style={{ maxWidth: 460, margin: '0 auto 24px', borderColor: 'rgba(248,113,113,.4)' }}>
             <Result
-              status="info"
-              title="Registered play"
-              subTitle="Sign in with your phone + OTP to unlock your personal profile — better odds, fresher spin cycle."
+              status="warning"
+              title="Wheel locked — order placed"
+              subTitle="Your order is paid and locked. Once the admin marks it delivered your wheel unlocks automatically."
               extra={
-                <Button type="primary" icon={<UserAddOutlined />} onClick={() => setLoginOpen(true)}>
-                  Sign in with phone
+                <Button type="primary" onClick={() => navigate('/rewards')}>
+                  View my rewards <RightOutlined />
                 </Button>
               }
             />
           </Card>
-        )}
-
-        {identity === 'GUEST' && (
-          <div style={{ marginBottom: 22 }}>
-            <Button ghost icon={<UserAddOutlined />} onClick={() => setLoginOpen(true)}>
-              Sign in — better odds for registered users
-            </Button>
-          </div>
         )}
 
         <Wheel segments={segments} rotation={rotation} />
@@ -144,16 +159,19 @@ export default function WheelPage() {
           <Button
             size="large"
             type="primary"
-            disabled={spinning || !campaign}
+            disabled={spinning || !campaign || locked}
             onClick={spin}
             className="glow-btn spin-pulse"
             style={{ minWidth: 240, height: 54, fontSize: 17 }}
           >
-            {spinning ? 'Spinning…' : <><FireFilled /> SPIN THE WHEEL</>}
+            {locked ? <><LockFilled /> LOCKED — AFTER DELIVERY</> : spinning ? 'Spinning…' : <><FireFilled /> SPIN THE WHEEL</>}
           </Button>
           <div style={{ marginTop: 16, display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
             <span className="quota-chip">🎡 {identity === 'GUEST' ? 'Guest' : 'Registered'}: {spinning ? '…' : remaining}/{limitFor ?? '?'} today</span>
             <span className="quota-chip">🖥️ Device: 40/day cap</span>
+            {campaign && identity === 'GUEST' && (
+              <span className="quota-chip">🎲 Unclaimed win: {result?.reward?.status === 'PROVISIONAL' ? 'yes — play more replaces it' : 'none'}</span>
+            )}
             {campaign?.killSwitch && <span className="quota-chip" style={{ color: '#fca5a5', borderColor: 'rgba(248,113,113,.4)' }}><LockFilled /> Paused by admin</span>}
           </div>
         </div>
@@ -179,10 +197,10 @@ export default function WheelPage() {
         <Card className="glass" title="How it works">
           <ol style={{ margin: 0, paddingLeft: 20, color: '#b9c6e2', lineHeight: 2.1 }}>
             <li>Spin as <b>guest</b> — 10 free spins/day per device.</li>
-            <li>Win = <Tag color="orange">PROVISIONAL</Tag> — expires in {campaign?.provisionalTtlHours ?? 24}h if unclaimed.</li>
-            <li>Claim with <b>phone + OTP</b> → instant registered account, 5 spins/day with <b>better odds</b>.</li>
-            <li>One active reward: new wins go to <Tag color="purple">QUEUED</Tag> until your previous order is delivered.</li>
-            <li>Points = ₩3/value, never drive your cart negative.</li>
+            <li>Win = <Tag color="orange">PROVISIONAL</Tag> — <b>Take it</b> or <b>Play more</b> (a new win replaces the old one).</li>
+            <li>Claim with <b>phone + OTP</b> (guest) or <b>instantly</b> when signed in → registered account: 5 spins/day, better odds, personal profile.</li>
+            <li>Redeem at checkout — pay with <b className="gold-text">PayPay</b>, order locks the wheel.</li>
+            <li>Admin marks <b>delivered</b> → wheel unlocks, spin again. Points never drive cart negative.</li>
           </ol>
         </Card>
       </Col>
@@ -191,40 +209,64 @@ export default function WheelPage() {
         open={claimOpen}
         claimToken={result?.reward?.claimToken ?? ''}
         prizeLabel={result?.prizeName ?? ''}
-        onClose={resetClaim}
+        onClose={() => setClaimOpen(false)}
         onClaimed={(res) => {
           setPlayer(res.player.id, res.player.phone);
+          setCycle('HOLDING');
+          setResult(null);
         }}
       />
 
-      <LoginModal open={loginOpen} onClose={() => setLoginOpen(false)} onLoggedIn={onLoggedIn} />
-
-      <ResultModal
-        result={result}
-        onClaim={() => setClaimOpen(true)}
-        onClose={() => setResult(null)}
-        identity={identity}
+      <LoginModal
+        open={loginOpen}
+        onClose={() => setLoginOpen(false)}
+        onLoggedIn={(auth) => {
+          setPlayer(auth.player.id, auth.player.phone);
+          setCycle(auth.player.cycle.state);
+        }}
       />
+
+      <ResultModal result={result} onClaim={() => setClaimOpen(true)} onClose={() => setResult(null)} identity={identity} playerId={playerId} />
     </Row>
   );
 }
 
-function ResultModal({ result, onClaim, onClose, identity }: {
+function ResultModal({ result, onClaim, onClose, identity, playerId }: {
   result: SpinResult | null;
   onClaim: () => void;
   onClose: () => void;
-  identity: Identity;
+  identity: 'GUEST' | 'REGISTERED';
+  playerId?: string;
 }) {
   const { message } = App.useApp();
+  const navigate = useNavigate();
+  const [declining, setDeclining] = useState(false);
+
   useEffect(() => {
-    if (result && result.message && !result.reward) {
+    if (result && result.message && !result.reward && !/already have an active reward/i.test(result.message)) {
       message.info(result.message);
     }
   }, [result, message]);
 
   if (!result) return null;
   const win = !!result.reward;
-  const queued = result.reward?.status === 'QUEUED';
+  const waiting = !win && /already have an active reward/i.test(result.message);
+  const overridden = win && /replaces your previous unclaimed reward/i.test(result.message);
+  const swap = win && result.reward?.swapOffer === true;
+
+  const decline = async () => {
+    if (!result.reward?.claimToken || !playerId) return;
+    setDeclining(true);
+    try {
+      await gql(declineSwapQ, { claimToken: result.reward.claimToken, playerId });
+      message.success('Kept your current reward — spin again!');
+      onClose();
+    } catch (e: unknown) {
+      message.error((e as Error).message);
+    } finally {
+      setDeclining(false);
+    }
+  };
 
   return (
     <div
@@ -242,10 +284,10 @@ function ResultModal({ result, onClaim, onClose, identity }: {
     >
       <div
         className="glass result-pop"
-        style={{ width: 380, padding: 34, borderRadius: 20, textAlign: 'center' }}
+        style={{ width: 400, padding: 34, borderRadius: 20, textAlign: 'center' }}
         onClick={(e) => e.stopPropagation()}
       >
-        {win ? (
+        {swap ? (
           <>
             <div style={{ fontSize: 72, lineHeight: 1, filter: 'drop-shadow(0 8px 30px rgba(245,166,35,.6))' }}>
               {prizeIcon(result.reward!.snapshot.type)}
@@ -254,19 +296,54 @@ function ResultModal({ result, onClaim, onClose, identity }: {
               <span className="gold-text">{result.prizeName}</span>
             </Typography.Title>
             <Typography.Text type="secondary">
-              {queued
-                ? 'Queued — claimable once your current order is delivered.'
-                : identity === 'GUEST'
-                  ? 'Claim with your phone + OTP within 24 hours.'
-                  : 'Claim it now — it expires soon!'}
+              Different from your active reward! Keep this one — it <b>replaces</b> your current reward — or spin again and keep your current one.
             </Typography.Text>
             <div style={{ marginTop: 20, display: 'grid', gap: 10 }}>
-              {!queued && (
-                <Button type="primary" size="large" icon={<GiftFilled />} onClick={onClaim}>
-                  Claim with OTP
-                </Button>
-              )}
-              <Button size="large" onClick={onClose}>{queued ? 'OK' : 'Later'}</Button>
+              <Button type="primary" size="large" icon={<SwapOutlined />} onClick={onClaim}>
+                Keep this — replaces current
+              </Button>
+              <Button size="large" icon={<ReloadOutlined />} loading={declining} onClick={decline}>
+                Spin again — keep my current
+              </Button>
+            </div>
+          </>
+        ) : win ? (
+          <>
+            <div style={{ fontSize: 72, lineHeight: 1, filter: 'drop-shadow(0 8px 30px rgba(245,166,35,.6))' }}>
+              {prizeIcon(result.reward!.snapshot.type)}
+            </div>
+            <Typography.Title level={3} style={{ margin: '18px 0 4px' }}>
+              <span className="gold-text">{result.prizeName}</span>
+            </Typography.Title>
+            <Typography.Text type="secondary">
+              {overridden
+                ? 'This win replaces your previous unclaimed reward — latest one counts!'
+                : identity === 'GUEST'
+                  ? 'Take it with your phone + OTP, or play more — a new win replaces this one.'
+                  : 'Claim it now — instantly, no OTP needed when signed in.'}
+            </Typography.Text>
+            <div style={{ marginTop: 20, display: 'grid', gap: 10 }}>
+              <Button type="primary" size="large" icon={<GiftFilled />} onClick={onClaim}>
+                Take it now
+              </Button>
+              <Button size="large" onClick={onClose}>
+                {identity === 'GUEST' ? 'Play more — try your luck' : 'Later'}
+              </Button>
+            </div>
+          </>
+        ) : waiting ? (
+          <>
+            <Result
+              status="info"
+              icon={<span style={{ fontSize: 56 }}>⏳</span>}
+              title="You already have a reward"
+              subTitle={result.message}
+            />
+            <div style={{ display: 'grid', gap: 10, marginTop: 8 }}>
+              <Button type="primary" size="large" icon={<GiftFilled />} onClick={() => navigate('/rewards')}>
+                Manage my reward
+              </Button>
+              <Button size="large" onClick={onClose}>Keep it — spin again</Button>
             </div>
           </>
         ) : (

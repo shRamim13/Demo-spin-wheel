@@ -33,6 +33,7 @@ export interface Reward {
   prizeId: string;
   playerId?: string;
   status: RewardStatus;
+  swapOffer?: boolean;
   claimToken?: string;
   snapshot: {
     type: PrizeType;
@@ -49,6 +50,7 @@ export interface Reward {
   redeemedAt?: string;
   orderId?: string;
   delivery: { deliveredAt?: string; pickedUpAt?: string };
+  redeemMeta?: { addressHash?: string; paymentRef?: string; paymentMethod?: string };
 }
 
 export interface SpinResult {

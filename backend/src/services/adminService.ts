@@ -244,10 +244,11 @@ export async function adminRewards(campaignId: string, status?: string) {
   } else if (status) {
     filter.status = status;
   }
-  return Reward.find(filter)
+  const docs = await Reward.find(filter)
     .sort({ updatedAt: -1 })
     .limit(200)
     .lean();
+  return docs.map((r) => ({ ...r, id: String(r._id) }));
 }
 
 export const adminService = {

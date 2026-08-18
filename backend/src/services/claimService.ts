@@ -15,14 +15,29 @@ function budgetProxyValue(prize: PrizeDoc): number {
 
 export interface ClaimInput {
   claimToken: string;
-  phone: string;
-  otp: string;
+  phone?: string;
+  otp?: string;
+  playerId?: string;
   optIn?: boolean;
 }
 
 export async function claimReward(input: ClaimInput) {
-  const p = normalizePhone(input.phone);
-  otpService.verifyOtp(p, input.otp);
+  let player = input.playerId ? await Player.findById(input.playerId) : null;
+  let isNewPlayer = false;
+  let phone: string | null = null;
+  if (input.playerId) {
+    if (!player) throw new Error('Player not found');
+  } else {
+    if (!input.phone || !input.otp) throw new Error('Phone and OTP are required to claim');
+    phone = normalizePhone(input.phone);
+    otpService.verifyOtp(phone, input.otp);
+    player = await Player.findOne({ phone });
+    isNewPlayer = !player;
+    if (!player) {
+      player = await Player.create({ phone, verifiedAt: new Date(), marketingOptIn: !!input.optIn });
+    }
+  }
+  if (!player) throw new Error('Player not found');
 
   const reward = await Reward.findOne({ claimToken: input.claimToken });
   if (!reward) throw new Error('Unknown claim token');
@@ -32,16 +47,20 @@ export async function claimReward(input: ClaimInput) {
     throw new Error(`Reward cannot be claimed (status: ${reward.status})`);
   }
 
+  const device = await DeviceProfile.findById(reward.deviceProfileId);
+  if (input.playerId) {
+    const owned = reward.playerId
+      ? reward.playerId.equals(player._id)
+      : !!device && player.deviceHashes.includes(device.deviceHash);
+    if (!owned) throw new Error('This reward belongs to another account');
+  }
+
   const prize = await Prize.findById(reward.prizeId);
   if (!prize) throw new Error('Prize no longer available');
   if (!prize.active) throw new Error('Prize no longer active');
 
-  let player = await Player.findOne({ phone: p });
-  const isNewPlayer = !player;
-  if (!player) {
-    player = await Player.create({ phone: p, verifiedAt: new Date(), marketingOptIn: !!input.optIn });
-  }
-  if (player.cycle.state !== 'OPEN') {
+  const swap = reward.swapOffer && player.cycle.state === 'HOLDING';
+  if (player.cycle.state !== 'OPEN' && !swap) {
     if (player.cycle.state === 'HOLDING') throw new Error('You already have an active reward');
     if (player.cycle.state === 'LOCKED') throw new Error('Your cycle is locked until delivery completes');
     throw new Error('Player cycle not in OPEN state');
@@ -101,6 +120,14 @@ export async function claimReward(input: ClaimInput) {
   if (COUPON_TYPES.includes(reward.snapshot.type)) {
     reward.snapshot.code = genCouponCode();
   }
+
+  if (swap) {
+    const prevId = player.cycle.activeRewardId;
+    if (prevId) {
+      await Reward.updateOne({ _id: prevId }, { $set: { status: 'REVOKED' } });
+    }
+  }
+
   reward.status = 'CLAIMED';
   reward.claimedAt = new Date();
   reward.playerId = player._id;
@@ -114,7 +141,7 @@ export async function claimReward(input: ClaimInput) {
     const device = await DeviceProfile.findById(reward.deviceProfileId);
     if (device) {
       if (!player.deviceHashes.includes(device.deviceHash)) player.deviceHashes.push(device.deviceHash);
-      if (!device.linkedPhones.includes(p)) device.linkedPhones.push(p);
+      if (phone && !device.linkedPhones.includes(phone)) device.linkedPhones.push(phone);
       device.counters.claimsToday += 1;
       if (device.counters.claimsToday > campaign.limits.claimsPerDevicePerDay) {
         if (!device.riskFlags.includes('claims_soft_cap_exceeded')) {
@@ -126,7 +153,18 @@ export async function claimReward(input: ClaimInput) {
   }
   await player.save();
 
-  return { success: true, message: 'Reward claimed', reward, player, isNewPlayer };
+  return { success: true, message: swap ? 'Reward swapped — your previous reward was replaced' : 'Reward claimed', reward, player, isNewPlayer };
 }
 
-export const claimService = { claimReward };
+export async function declineSwap(input: { claimToken: string; playerId: string }) {
+  const reward = await Reward.findOne({ claimToken: input.claimToken });
+  if (!reward) throw new Error('Unknown claim token');
+  if (reward.status !== 'PROVISIONAL') throw new Error('Nothing to decline');
+  if (!reward.swapOffer) throw new Error('Not a swap offer');
+  if (!reward.playerId || !reward.playerId.equals(input.playerId)) throw new Error('Not your reward');
+  reward.status = 'REVOKED';
+  await reward.save();
+  return reward;
+}
+
+export const claimService = { claimReward, declineSwap };

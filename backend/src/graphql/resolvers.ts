@@ -1,5 +1,6 @@
 import { GraphQLScalarType, Kind } from 'graphql';
 import { Reward } from '../models/reward';
+import { Player } from '../models/player';
 import { Campaign } from '../models/campaign';
 import { spinService } from '../services/spinService';
 import { claimService } from '../services/claimService';
@@ -34,6 +35,7 @@ const resolvers: Record<string, unknown> = {
   Date: DateScalar,
   Query: {
     activeCampaign: () => Campaign.findOne({ status: 'ACTIVE' as const }).sort({ createdAt: -1 }),
+    me: (args: { playerId: string }) => Player.findById(args.playerId),
     myRewards: (args: { playerId: string }) => Reward.find({ playerId: args.playerId }).sort({ createdAt: -1 }),
     adminStats: () => adminService.adminStats(ADMIN_ID),
     adminPrizes: (args: { campaignId: string }) => adminService.adminPrizes({ campaignId: args.campaignId }, ADMIN_ID),
@@ -52,12 +54,13 @@ const resolvers: Record<string, unknown> = {
     },
     sendOtp: (args: { phone: string }) => otpService.sendOtp(args.phone),
     phoneLogin: (args: { phone: string; otp: string }) => authService.phoneLogin(args),
-    claimReward: (args: { claimToken: string; phone: string; otp: string; optIn?: boolean }) =>
-      claimService.claimReward({ claimToken: args.claimToken, phone: args.phone, otp: args.otp, optIn: args.optIn }),
+    claimReward: (args: { claimToken: string; phone?: string; otp?: string; playerId?: string; optIn?: boolean }) =>
+      claimService.claimReward({ claimToken: args.claimToken, phone: args.phone, otp: args.otp, playerId: args.playerId, optIn: args.optIn }),
+    declineSwap: (args: { claimToken: string; playerId: string }) => claimService.declineSwap(args),
     validateReward: (args: { rewardId: string; cartItems: { categoryId: string; price: number; quantity: number }[] }) =>
       redeemService.validateReward({ rewardId: args.rewardId, cartItems: args.cartItems }),
-    redeemReward: (args: { rewardId: string; orderId: string; addressHash?: string }) =>
-      redeemService.redeemReward({ rewardId: args.rewardId, orderId: args.orderId, addressHash: args.addressHash }),
+    redeemReward: (args: { rewardId: string; orderId: string; addressHash?: string; paymentMethod?: string }) =>
+      redeemService.redeemReward({ rewardId: args.rewardId, orderId: args.orderId, addressHash: args.addressHash, paymentMethod: args.paymentMethod }),
     markOrderDelivered: (args: { orderId: string; mode: string }) =>
       cycleService.markOrderDelivered({ orderId: args.orderId, mode: args.mode as 'DELIVERED' | 'PICKED_UP' }),
     csManualUnlock: (args: { playerId: string; reason: string }) =>

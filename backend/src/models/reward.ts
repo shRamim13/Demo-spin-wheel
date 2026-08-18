@@ -11,6 +11,7 @@ export interface RewardDoc {
   deviceProfileId: Types.ObjectId;
   claimToken: string;
   status: RewardStatus;
+  swapOffer: boolean;
   snapshot: {
     type: PrizeTypeValue;
     value: number;
@@ -35,6 +36,7 @@ export interface RewardDoc {
   redeemMeta: {
     addressHash: string | null;
     paymentRef: string | null;
+    paymentMethod: string | null;
   };
   createdAt?: Date;
   updatedAt?: Date;
@@ -47,6 +49,7 @@ const rewardSchema = new Schema<RewardDoc>({
   deviceProfileId: { type: Schema.Types.ObjectId, ref: 'DeviceProfile', required: true },
   claimToken: { type: String, required: true, unique: true },
   status: { type: String, enum: ['PROVISIONAL', 'QUEUED', 'CLAIMED', 'REDEEMED', 'EXPIRED', 'REVOKED'], default: 'PROVISIONAL', index: true },
+  swapOffer: { type: Boolean, default: false },
   snapshot: {
     type: { type: String, enum: ['POINTS', 'FIXED_DISCOUNT', 'PERCENT_DISCOUNT', 'FREE_DELIVERY', 'GIFT', 'NO_PRIZE'], required: true },
     value: { type: Number, required: true },
@@ -70,7 +73,8 @@ const rewardSchema = new Schema<RewardDoc>({
   },
   redeemMeta: {
     addressHash: { type: String, default: null },
-    paymentRef: { type: String, default: null }
+    paymentRef: { type: String, default: null },
+    paymentMethod: { type: String, default: null }
   }
 }, { timestamps: true });
 

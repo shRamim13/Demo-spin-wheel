@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
-  Alert, App, Button, Card, Col, Empty, Form, Input, InputNumber, Modal, Row, Select, Space, Spin, Table, Tag, Typography,
+  Alert, App, Button, Card, Col, Empty, Form, Input, InputNumber, Modal, Row, Segmented, Select, Space, Spin, Table, Tag, Typography,
 } from 'antd';
 import {
   CopyOutlined, PhoneOutlined, ReloadOutlined, ShoppingCartOutlined, GiftFilled, TruckOutlined,
@@ -52,16 +52,20 @@ export default function RewardsPage() {
     message.success('Copied!');
   };
 
-  const redeem = async (values: { orderId: string; items: { categoryId: string; name: string; price: number; quantity: number }[] }) => {
+  const redeem = async (values: { orderId: string; items: { categoryId: string; name: string; price: number; quantity: number }[]; paymentMethod: string }) => {
     if (!redeemTarget) return;
     setActing(true);
     try {
       const cart = values.items.map(({ categoryId, price, quantity }) => ({ categoryId, price, quantity }));
       const v = await gql<{ validateReward: ValidateResult }>(validateQ, { rewardId: redeemTarget.id, cartItems: cart });
       if (!v.validateReward.valid) throw new Error(v.validateReward.reason || 'Reward not applicable to this cart');
-      const r = await gql<{ redeemReward: Reward }>(redeemQ, { rewardId: redeemTarget.id, orderId: values.orderId });
-      message.success(`Redeemed! You saved ৳${v.validateReward.discount.toFixed(2)} (${v.validateReward.pointsToCredit} pts credited)`);
-      if (r.redeemReward.orderId) message.info(`Order ${r.redeemReward.orderId} locked — deliver it to unlock your next spin.`);
+      await gql<{ redeemReward: Reward }>(redeemQ, {
+        rewardId: redeemTarget.id,
+        orderId: values.orderId,
+        paymentMethod: values.paymentMethod,
+      });
+      message.success(`Paid via ${values.paymentMethod === 'PAYPAY' ? 'PayPay' : values.paymentMethod} — you saved ৳${v.validateReward.discount.toFixed(2)}!`);
+      if (values.paymentMethod === 'PAYPAY') message.info('Wheel locked — unlocks when admin marks the order delivered 🚚');
       setRedeemTarget(null);
       load(true);
     } catch (e: unknown) {
@@ -171,7 +175,7 @@ function RedeemModal({ reward, acting, onCancel, onSubmit }: {
   reward: Reward | null;
   acting: boolean;
   onCancel: () => void;
-  onSubmit: (values: { orderId: string; items: { categoryId: string; name: string; price: number; quantity: number }[] }) => void;
+  onSubmit: (values: { orderId: string; items: { categoryId: string; name: string; price: number; quantity: number }[]; paymentMethod: string }) => void;
 }) {
   const { message } = App.useApp();
   const [items, setItems] = useState([
@@ -180,10 +184,11 @@ function RedeemModal({ reward, acting, onCancel, onSubmit }: {
   const [preview, setPreview] = useState<ValidateResult | null>(null);
   const [checking, setChecking] = useState(false);
   const [orderId, setOrderId] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState('PAYPAY');
 
   useEffect(() => {
     setPreview(null);
-    setOrderId('');
+    setOrderId(`WEB-${Date.now()}`);
   }, [reward]);
 
   const check = async () => {
@@ -201,21 +206,30 @@ function RedeemModal({ reward, acting, onCancel, onSubmit }: {
     }
   };
 
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
+  const submit = () => {
     if (!orderId.trim()) {
       message.warning('Enter an order ID');
       return;
     }
-    onSubmit({ orderId: orderId.trim(), items });
+    onSubmit({ orderId: orderId.trim(), items, paymentMethod });
   };
 
   const valid = preview?.valid;
 
   return (
-    <Modal open={!!reward} onCancel={onCancel} footer={null} width={520} title="Redeem reward at checkout" destroyOnHidden>
+    <Modal open={!!reward} onCancel={onCancel} footer={null} width={540} title="Checkout — redeem reward" destroyOnHidden>
+      {reward?.snapshot.code && (
+        <div className="glass" style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '12px 16px', borderRadius: 12, marginBottom: 14 }}>
+          <div style={{ fontSize: 28 }}>🏷️</div>
+          <div style={{ flex: 1 }}>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>Your reward code (show at checkout)</Typography.Text>
+            <div className="mono gold-text" style={{ fontSize: 22, fontWeight: 700, letterSpacing: 3 }}>{reward.snapshot.code}</div>
+          </div>
+          <Button icon={<CopyOutlined />} onClick={() => { navigator.clipboard?.writeText(reward.snapshot.code!); message.success('Code copied'); }}>Copy</Button>
+        </div>
+      )}
       <Typography.Paragraph type="secondary">
-        Build a demo cart, validate the discount (points deducted from your wallet), then lock it to an order.
+        Build a demo cart, validate the discount, pick a payment method, then confirm the order. Order placed → wheel locks until delivery.
       </Typography.Paragraph>
       <Space direction="vertical" style={{ width: '100%' }} size={12}>
         <Space wrap>
@@ -231,8 +245,8 @@ function RedeemModal({ reward, acting, onCancel, onSubmit }: {
             ]}
           />
           <Input value={items[0].name} onChange={(e) => setItems([{ ...items[0], name: e.target.value }])} style={{ width: 170 }} />
-          <InputNumber value={items[0].price} onChange={(v) => setItems([{ ...items[0], price: v ?? 0 }])} prefix="৳" style={{ width: 130 }} />
-          <InputNumber value={items[0].quantity} min={1} onChange={(v) => setItems([{ ...items[0], quantity: v ?? 1 }])} style={{ width: 80 }} />
+          <InputNumber value={items[0].price} onChange={(v) => setItems([{ ...items[0], price: v ?? 0 }])} prefix="৳" style={{ width: 120 }} />
+          <InputNumber value={items[0].quantity} min={1} onChange={(v) => setItems([{ ...items[0], quantity: v ?? 1 }])} style={{ width: 70 }} />
         </Space>
         <Button icon={<GiftFilled />} onClick={check} loading={checking} block>Validate reward</Button>
         {preview && (
@@ -245,11 +259,27 @@ function RedeemModal({ reward, acting, onCancel, onSubmit }: {
                 <Row><Col span={14}>Subtotal</Col><Col span={10} style={{ textAlign: 'right' }}>৳{preview.subtotal.toFixed(2)}</Col></Row>
                 <Row><Col span={14}>Discount</Col><Col span={10} style={{ textAlign: 'right', color: '#22c55e' }}>−৳{preview.discount.toFixed(2)}</Col></Row>
                 <Row><Col span={14}>Final total</Col><Col span={10} style={{ textAlign: 'right', fontWeight: 700 }}>৳{preview.finalTotal.toFixed(2)}</Col></Row>
-                <Row><Col span={14}>Points credited</Col><Col span={10} style={{ textAlign: 'right', color: '#f5a623' }}>+{preview.pointsToCredit} pts</Col></Row>
+                {preview.pointsToCredit > 0 && (
+                  <Row><Col span={14}>Points credited</Col><Col span={10} style={{ textAlign: 'right', color: '#f5a623' }}>+{preview.pointsToCredit} pts</Col></Row>
+                )}
               </div>
             )}
           />
         )}
+        <div>
+          <Typography.Text strong style={{ display: 'block', marginBottom: 8 }}>Payment method</Typography.Text>
+          <Segmented
+            block
+            size="large"
+            value={paymentMethod}
+            onChange={(v) => setPaymentMethod(v as string)}
+            options={[
+              { label: <span>💳 PayPay <Tag color="gold" style={{ marginLeft: 6 }}>own it</Tag></span>, value: 'PAYPAY' },
+              { label: 'Cash on Delivery', value: 'CASH' },
+              { label: 'Card', value: 'CARD' },
+            ]}
+          />
+        </div>
         <Form layout="vertical" onFinish={submit}>
           <Form.Item label="Order ID" required>
             <Input
@@ -259,9 +289,12 @@ function RedeemModal({ reward, acting, onCancel, onSubmit }: {
               onChange={(e) => setOrderId(e.target.value)}
             />
           </Form.Item>
-          <Button type="primary" htmlType="submit" block size="large" loading={acting} disabled={!valid}>
-            Confirm order & lock reward
+          <Button type="primary" htmlType="submit" block size="large" loading={acting}>
+            {paymentMethod === 'PAYPAY' ? 'Pay with PayPay & place order' : `Pay ${paymentMethod === 'CASH' ? 'cash on delivery' : 'by card'} & place order`}
           </Button>
+          <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: 8, textAlign: 'center', marginBottom: 0 }}>
+            PayPay demo = instant success. Paid orders are locked for delivery.
+          </Typography.Paragraph>
         </Form>
       </Space>
     </Modal>
